@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>URL Shortener</title>
+    <style>
+        body {
+            font-family: sans-serif;
+            max-width: 800px;
+            margin: 60px auto;
+            padding: 0 20px;
+        }
+
+        input, button {
+            padding: 10px;
+            margin: 6px 0;
+            width: 100%;
+            box-sizing: border-box;
+            font-size: 16px;
+        }
+
+        button {
+            background: #4f46e5;
+            color: white;
+            border: none;
+            cursor: pointer;
+            border-radius: 6px;
+        }
+
+        button:hover { background: #4338ca; }
+
+        #result {
+            margin-top: 20px;
+            padding: 14px;
+            background: #f0fdf4;
+            border-radius: 8px;
+            display: none;
+        }
+
+        #stats {
+            margin-top: 20px;
+            padding: 14px;
+            background: #eff6ff;
+            border-radius: 8px;
+            display: none;
+        }
+
+        #stats p { margin: 6px 0; font-size: 15px; }
+
+        a { color: #4f46e5; font-weight: bold; }
+
+        /* History table */
+        #history { margin-top: 40px; }
+        #history h3 { border-bottom: 2px solid #e5e7eb; padding-bottom: 8px; }
+
+        table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+        th { background: #4f46e5; color: white; padding: 10px 12px; text-align: left; }
+        td { padding: 10px 12px; border-bottom: 1px solid #e5e7eb; vertical-align: middle; }
+        tr:hover { background: #f9fafb; }
+
+        .tag {
+            background: #e0e7ff;
+            color: #4f46e5;
+            padding: 2px 8px;
+            border-radius: 20px;
+            font-size: 12px;
+        }
+
+        .expired { color: #ef4444; font-size: 12px; }
+        .never   { color: #10b981; font-size: 12px; }
+
+        .action-btn {
+            width: auto;
+            padding: 5px 10px;
+            font-size: 12px;
+            margin: 2px;
+        }
+
+        .no-data { text-align: center; color: #9ca3af; padding: 30px; }
+
+        /* QR code modal overlay */
+        #qrModal {
+            display: none;
+            position: fixed;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.5);
+            z-index: 999;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #qrModal.open { display: flex; }
+
+        #qrModalBox {
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            text-align: center;
+        }
+
+        #qrModalBox img { width: 200px; height: 200px; }
+        #qrModalClose { margin-top: 14px; background: #6b7280; }
+    </style>
+</head>
+<body>
+
+    <h2>URL Shortener</h2>
+
+    <input type="text"   id="longUrl" placeholder="Paste your long URL here..." />
+    <input type="text"   id="alias"   placeholder="Custom alias (optional)" />
+    <input type="number" id="days"    placeholder="Expires in days (optional)" />
+    <button onclick="shorten()">Shorten</button>
+
+    <!-- Shown right after a URL is shortened — hidden again on page reload -->
+    <div id="result">
+        Short URL: <a id="shortLink" href="#" target="_blank"></a>
+        <br><br>
+        <button onclick="showCurrentQR()">Generate QR Code</button>
+        <button onclick="showStats(currentKey)" style="background:#0891b2; margin-top:8px;">View Stats</button>
+    </div>
+
+    <!-- Stats panel — populated by the /stats/{key} endpoint -->
+    <div id="stats">
+        <p><strong>Stats</strong></p>
+        <p>Short key: <span id="statKey"></span></p>
+        <p>Original URL: <span id="statLong"></span></p>
+        <p>Total clicks: <span id="statClicks"></span></p>
+        <p>Created: <span id="statCreated"></span></p>
+        <p>Expires: <span id="statExpires"></span></p>
+    </div>
+
+    <!-- QR code modal -->
+    <div id="qrModal">
+        <div id="qrModalBox">
+            <p><strong>QR Code</strong></p>
+            <img id="qrModalImg" src="" alt="QR Code" />
+            <br>
+            <button id="qrModalClose" class="action-btn" onclick="closeQR()">Close</button>
+        </div>
+    </div>
+
+    <!-- Full history of shortened URLs, stored in localStorage -->
+    <div id="history">
+        <h3>All Shortened URLs</h3>
+        <table id="urlTable">
+            <thead>
+                <tr>
+                    <th>Short URL</th>
+                    <th>Original URL</th>
+                    <th>Alias</th>
+                    <th>Clicks</th>
+                    <th>Created</th>
+                    <th>Expires</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody id="urlTableBody">
+                <tr>
+                    <td colspan="7" class="no-data">No URLs yet. Shorten something above to get started.</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <script>
+        let currentKey = '';
+
+        window.onload = function () {
+            // Do not restore the last result on reload — the table already shows everything
+            document.getElementById('result').style.display = 'none';
+            loadTable();
+        };
+
+        async function loadTable() {
+            const history = JSON.parse(localStorage.getItem('urlHistory') || '[]');
+            const tbody = document.getElementById('urlTableBody');
+            tbody.innerHTML = '';
+
+            if (history.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" class="no-data">No URLs yet. Shorten something above to get started.</td></tr>';
+                return;
+            }
+
+            // Show newest entries first
+            for (const item of [...history].reverse()) {
+                try {
+                    const res  = await fetch(`/stats/${item.key}`);
+                    const data = await res.json();
+
+                    const expiresText = data.expires_at
+                        ? `<span class="expired">${new Date(data.expires_at).toLocaleDateString()}</span>`
+                        : `<span class="never">Never</span>`;
+
+                    const aliasText = item.alias
+                        ? `<span class="tag">${item.alias}</span>`
+                        : `<span style="color:#9ca3af">—</span>`;
+
+                    const longUrlShort = item.long_url.length > 30
+                        ? item.long_url.substring(0, 30) + '...'
+                        : item.long_url;
+
+                    const createdAt = new Date(data.created_at).toLocaleDateString('en-IN', {
+                        day: '2-digit', month: 'short', year: 'numeric'
+                    });
+
+                    tbody.innerHTML += `
+                        <tr>
+                            <td><a href="${item.short_url}" target="_blank">${item.short_url}</a></td>
+                            <td title="${item.long_url}">${longUrlShort}</td>
+                            <td>${aliasText}</td>
+                            <td><strong>${data.clicks}</strong></td>
+                            <td style="color:#6b7280">${createdAt}</td>
+                            <td>${expiresText}</td>
+                            <td>
+                                <button class="action-btn" style="background:#6b7280" onclick="copyUrl('${item.short_url}')">Copy</button>
+                                <button class="action-btn" style="background:#0891b2" onclick="showStats('${item.key}')">Stats</button>
+                                <button class="action-btn" style="background:#7c3aed" onclick="openQR('${item.key}')">QR</button>
+                            </td>
+                        </tr>
+                    `;
+                } catch (e) {
+                    // If a key no longer exists in the database, skip it silently
+                }
+            }
+        }
+
+        async function shorten() {
+            const long_url     = document.getElementById('longUrl').value;
+            const custom_alias = document.getElementById('alias').value;
+            const expires_days = document.getElementById('days').value;
+
+            if (!long_url) {
+                alert('Please enter a URL first.');
+                return;
+            }
+
+            const body = { long_url };
+            if (custom_alias) body.custom_alias = custom_alias;
+            if (expires_days) body.expires_days = parseInt(expires_days);
+
+            const res  = await fetch('/shorten', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+
+            const data = await res.json();
+
+            if (res.ok) {
+                currentKey = data.key;
+
+                // Save to localStorage so the table survives a page refresh
+                const history = JSON.parse(localStorage.getItem('urlHistory') || '[]');
+                history.push({
+                    key:       data.key,
+                    short_url: data.short_url,
+                    long_url:  long_url,
+                    alias:     custom_alias || null,
+                });
+                localStorage.setItem('urlHistory', JSON.stringify(history));
+
+                document.getElementById('result').style.display = 'block';
+                document.getElementById('stats').style.display  = 'none';
+                document.getElementById('shortLink').href        = data.short_url;
+                document.getElementById('shortLink').textContent = data.short_url;
+
+                loadTable();
+            } else {
+                alert(data.detail);
+            }
+        }
+
+        function showCurrentQR() {
+            openQR(currentKey);
+        }
+
+        function openQR(key) {
+            document.getElementById('qrModalImg').src = `/qr/${key}`;
+            document.getElementById('qrModal').classList.add('open');
+        }
+
+        function closeQR() {
+            document.getElementById('qrModal').classList.remove('open');
+        }
+
+        async function showStats(key) {
+            const res  = await fetch(`/stats/${key}`);
+            const data = await res.json();
+
+            if (res.ok) {
+                document.getElementById('stats').style.display    = 'block';
+                document.getElementById('statKey').textContent     = data.short_key;
+                document.getElementById('statLong').textContent    = data.long_url;
+                document.getElementById('statClicks').textContent  = data.clicks;
+                document.getElementById('statCreated').textContent = new Date(data.created_at).toLocaleString();
+                document.getElementById('statExpires').textContent = data.expires_at
+                    ? new Date(data.expires_at).toLocaleString()
+                    : 'Never';
+                window.scrollTo(0, 0);
+            }
+        }
+
+        function copyUrl(url) {
+            navigator.clipboard.writeText(url);
+            alert('Copied to clipboard.');
+        }
+    </script>
+
+</body>
+</html>
